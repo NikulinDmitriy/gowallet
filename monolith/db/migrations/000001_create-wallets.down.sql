@@ -1,4 +1,9 @@
+BEGIN;
+
 DROP TABLE IF EXISTS ledger_entries;
 DROP TABLE IF EXISTS transactions;
 DROP TABLE IF EXISTS wallets;
 DROP TABLE IF EXISTS users;
+DROP FUNCTION IF EXISTS set_updated_at();
+
+COMMIT;

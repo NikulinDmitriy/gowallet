@@ -1,49 +1,68 @@
+BEGIN;
+
 CREATE TABLE users (
-    id VARCHAR(36) PRIMARY KEY,
-    full_name VARCHAR(100) NOT NULL,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    password_hash VARCHAR(255) NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    deleted_at TIMESTAMP NULL
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    full_name varchar(100) NOT NULL,
+    email varchar(255) NOT NULL,
+    password_hash varchar(255) NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz
 );
 
+CREATE UNIQUE INDEX users_email_unique ON users (lower(email));
+
 CREATE TABLE wallets (
-    id VARCHAR(36) PRIMARY KEY,
-    user_id VARCHAR(36) UNIQUE NOT NULL,
-    balance DECIMAL(15,2 ) NOT NULL DEFAULT 0.00,
-    currency VARCHAR(3) NOT NULL DEFAULT 'USD',
-    status VARCHAR(20) NOT NULL DEFAULT 'active',
-    version INT NOT NULL DEFAULT 1,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    deleted_at TIMESTAMP NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE 
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id varchar(36) NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
+    balance decimal(15, 2) NOT NULL DEFAULT 0.00,
+    currency varchar(3) NOT NULL DEFAULT 'USD',
+    status varchar(20) NOT NULL DEFAULT 'active',
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz
 );
 
 CREATE TABLE transactions (
-    id VARCHAR(36) PRIMARY KEY,
-    sender_wallet_id VARCHAR(36) NULL,
-    receiver_wallet_id VARCHAR(36) NOT NULL,
-    amount DECIMAL(15, 2) NOT NULL,
-    description TEXT NULL,
-    idempotency_key VARCHAR(100) UNIQUE NOT NULL,
-    status VARCHAR(20) NOT NULL DEFAULT 'success', -- success, pending, failed
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (sender_wallet_id) REFERENCES wallets(id),
-    FOREIGN KEY (receiver_wallet_id) REFERENCES wallets(id)
+    id varchar(36) PRIMARY KEY,
+    sender_wallet_id varchar(36) REFERENCES wallets (id),
+    receiver_wallet_id varchar(36) NOT NULL REFERENCES wallets (id),
+    amount decimal(15, 2) NOT NULL,
+    description text,
+    idempotency_key varchar(100) NOT NULL UNIQUE,
+    status varchar(20) NOT NULL DEFAULT 'success', -- success, pending, failed
+    created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE ledger_entries (
-    id VARCHAR(36) PRIMARY KEY,
-    wallet_id VARCHAR(36) NOT NULL,
-    transaction_id VARCHAR(36) NOT NULL,
-    entry_type VARCHAR(10) NOT NULL, -- credit (+), debit (-)
-    amount DECIMAL(15, 2) NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (wallet_id) REFERENCES wallets(id),
-    FOREIGN KEY (transaction_id) REFERENCES transactions(id)
+    id varchar(36) PRIMARY KEY,
+    wallet_id varchar(36) NOT NULL REFERENCES wallets (id),
+    transaction_id varchar(36) NOT NULL REFERENCES transactions (id),
+    entry_type varchar(10) NOT NULL, -- credit (+), debit (-)
+    amount decimal(15, 2) NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE FUNCTION set_updated_at() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.updated_at := statement_timestamp();
+    RETURN NEW;
+END;
+$$;
 
+CREATE TRIGGER users_set_updated_at
+    BEFORE UPDATE ON users
+    FOR EACH ROW
+    WHEN (OLD.* IS DISTINCT FROM NEW.*)
+    EXECUTE FUNCTION set_updated_at();
+
+CREATE TRIGGER wallets_set_updated_at
+    BEFORE UPDATE ON wallets
+    FOR EACH ROW
+    WHEN (OLD.* IS DISTINCT FROM NEW.*)
+    EXECUTE FUNCTION set_updated_at();
+
+COMMIT;
 

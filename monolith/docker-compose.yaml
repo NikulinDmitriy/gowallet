@@ -1,19 +1,20 @@
-version: '3.8'
-
 services:
-  mysql:
-    image: mysql:8.0
-    container_name: gowallet-mysql
+  postgres:
+    image: postgres:17-alpine
+    container_name: payments-postgres
     environment:
-      MYSQL_DATABASE: gowallet
-      MYSQL_USER: gowallet
-      MYSQL_PASSWORD: gowallet
-      MYSQL_ROOT_PASSWORD: gowallet
+      POSTGRES_DB: payments
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments
     ports:
-      - "3306:3306"
+      - "5432:5432"
     volumes:
-      - mysql_data:/var/lib/mysql
-    restart: always
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U payments" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
-  mysql_data:   
+  pgdata:

@@ -27,7 +27,7 @@ func main() {
 	log.Println("Application succesfully initialized...")
 	
 	// 1. initiate layer
-	userRepo := repository.NewMySQLRepository(db)
+	userRepo := repository.NewPgRepository(db)
 	userService := service.NewUserService(userRepo)
 	userHandler := handler.NewUserHandler(userService)
 	
@@ -43,6 +43,6 @@ func main() {
 	// start server
 	log.Println("Server running on port 8080")
 	if err := r.Run(":8080"); err != nil {
-		log.Fatalf("Server failed to run: %w\n", err)
+		log.Fatalf("Server failed to run: %v", err)
 	}
 }
