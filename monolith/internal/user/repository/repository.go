@@ -14,6 +14,7 @@ type UserRepository interface {
 	FindById(ctx context.Context, id string) (*model.User, error)
 	FindByEmail(ctx context.Context, email string) (*model.User, error)
 	Update(ctx context.Context, u *model.User) error
+	CreateTx(ctx context.Context, tx *sqlx.Tx, u *model.User) error
 }
 
 type pgUserRepository struct {
@@ -62,4 +63,9 @@ func (r *pgUserRepository) Update(ctx context.Context, u *model.User) error {
 	query := `UPDATE users SET full_name=$1 WHERE id=$2`
 	_, err := r.db.ExecContext(ctx, query, u.FullName, u.ID)
 	return err
+}
+
+func (r *pgUserRepository) CreateTx(ctx context.Context, tx *sqlx.Tx, u *model.User) error {
+	query := `INSERT INTO users (full_name, email, password_hash) VALUES ($1, $2, $3) RETURNING id`
+	return r.db.QueryRowContext(ctx, query, u.FullName, u.Email, u.PasswordHash).Scan(&u.ID)
 }
