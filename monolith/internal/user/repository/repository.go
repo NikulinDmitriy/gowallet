@@ -46,16 +46,16 @@ func (r *pgUserRepository) FindById(ctx context.Context, id string) (*model.User
 }
 
 func (r *pgUserRepository) FindByEmail(ctx context.Context, email string) (*model.User, error) {
-	var user *model.User
+	var user model.User
 	query := `SELECT * FROM users WHERE email=$1 AND deleted_at IS NULL`
-	err := r.db.GetContext(ctx, user, query, email)
+	err := r.db.GetContext(ctx, &user, query, email)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("User not found")
 		}
 		return nil, err
 	}
-	return user, nil
+	return &user, nil
 }
 
 func (r *pgUserRepository) Update(ctx context.Context, u *model.User) error {

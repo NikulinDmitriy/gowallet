@@ -35,12 +35,24 @@ func main() {
 	
 	// 2. Setup gin router
 	r := gin.Default()
-	r.Use(middleware.CorrelationID(), middleware.ErrorHandler())
+	r.Use(middleware.ErrorHandler())
 	
-	// routes
-	r.POST("/api/v1/users", userHandler.Register)
-	r.GET("/api/v1/users/:id", userHandler.GetProfile)
-	r.PUT("/api/v1/users/:id", userHandler.UpdateProfile)
+	v1 := r.Group("/api/v1")
+	{
+		// Public routes
+		v1.POST("/users/register", userHandler.Register)
+		v1.POST("/users/login", userHandler.Login)
+		v1.POST("/users", userHandler.Register)
+		v1.GET("/users/:id", userHandler.GetProfile)
+		v1.PUT("/users/:id", userHandler.UpdateProfile)
+		
+		// Protected routes (requires valid JWT token)
+		protected := v1.Group("")
+		protected.Use(middleware.AuthMiddleware())
+		{
+			protected.GET("/users/me", userHandler.GetProfileMe)
+		}
+	}
 	
 	// start server
 	logger.Log.Info("Server running on port 8080")
