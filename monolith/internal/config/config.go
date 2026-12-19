@@ -1,11 +1,11 @@
 package config
 
 import (
-	"log"
 	"net"
 	"net/url"
 	"os"
-
+	
+	"github.com/DmitriyNikulin/gowallet/monolith/internal/logger"
 	"github.com/joho/godotenv"
 )
 
@@ -16,9 +16,9 @@ type Config struct {
 func LoadConfig() *Config {
 	// load .env file if there is any
 	if err := godotenv.Load(); err != nil {
-		log.Println("Warning: .env file not found")
+		logger.Log.Info("Warning: .env file not found")
 	}
-
+	
 	dsn := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(os.Getenv("DB_USER"), os.Getenv("DB_PASSWORD")),

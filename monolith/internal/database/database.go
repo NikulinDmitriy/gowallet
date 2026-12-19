@@ -1,9 +1,9 @@
 package database
 
 import (
-	"log"
 	"time"
-
+	
+	"github.com/DmitriyNikulin/gowallet/monolith/internal/logger"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 )
@@ -13,16 +13,16 @@ func ConnectionWithRetry(dsn string) (*sqlx.DB, error) {
 	var err error
 	maxRetries := 5
 	backoff := 2 * time.Second
-
+	
 	for i := 1; i <= maxRetries; i++ {
-		log.Printf("Connecting to database (Attempt %d/%d...)\n", i, maxRetries)
+		logger.Log.Info("Connecting to database (Attempt %d/%d...)\n", i, maxRetries)
 		db, err = sqlx.Open("pgx", dsn)
 		if err == nil {
 			// do ping for make sure connection is alive
 			err = db.Ping()
 			if err == nil {
-				log.Println("Succenfully connected to database")
-
+				logger.Log.Info("Succenfully connected to database")
+				
 				// setup connection pool properties
 				db.SetMaxOpenConns(25)
 				db.SetMaxIdleConns(25)
@@ -32,13 +32,13 @@ func ConnectionWithRetry(dsn string) (*sqlx.DB, error) {
 			}
 			db.Close()
 		}
-
-		log.Printf("Database connection failed: %v. Retrying in %v...", err, backoff)
+		
+		logger.Log.Info("Database connection failed: %v. Retrying in %v...", err, backoff)
 		time.Sleep(backoff)
-
+		
 		// double backoff'
 		backoff *= 2
 	}
-
+	
 	return nil, err
 }

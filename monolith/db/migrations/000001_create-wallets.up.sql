@@ -14,7 +14,7 @@ CREATE UNIQUE INDEX users_email_unique ON users (lower(email));
 
 CREATE TABLE wallets (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id varchar(36) NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
+    user_id uuid NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
     balance decimal(15, 2) NOT NULL DEFAULT 0.00,
     currency varchar(3) NOT NULL DEFAULT 'USD',
     status varchar(20) NOT NULL DEFAULT 'active',
@@ -25,9 +25,9 @@ CREATE TABLE wallets (
 );
 
 CREATE TABLE transactions (
-    id varchar(36) PRIMARY KEY,
-    sender_wallet_id varchar(36) REFERENCES wallets (id),
-    receiver_wallet_id varchar(36) NOT NULL REFERENCES wallets (id),
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    sender_wallet_id uuid REFERENCES wallets (id),
+    receiver_wallet_id uuid NOT NULL REFERENCES wallets (id),
     amount decimal(15, 2) NOT NULL,
     description text,
     idempotency_key varchar(100) NOT NULL UNIQUE,
@@ -36,9 +36,9 @@ CREATE TABLE transactions (
 );
 
 CREATE TABLE ledger_entries (
-    id varchar(36) PRIMARY KEY,
-    wallet_id varchar(36) NOT NULL REFERENCES wallets (id),
-    transaction_id varchar(36) NOT NULL REFERENCES transactions (id),
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    wallet_id uuid NOT NULL REFERENCES wallets (id),
+    transaction_id uuid NOT NULL REFERENCES transactions (id),
     entry_type varchar(10) NOT NULL, -- credit (+), debit (-)
     amount decimal(15, 2) NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
