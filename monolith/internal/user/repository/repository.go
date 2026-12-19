@@ -25,9 +25,9 @@ func NewPgRepository(db *sqlx.DB) UserRepository {
 }
 
 func (r *pgUserRepository) Create(ctx context.Context, u *model.User) error {
-	query := `INSERT INTO users (id, full_name, email, password_hash) VALUES ($1, $2, $3, $4)`
-	_, err := r.db.ExecContext(ctx, query, u.ID, u.FullName, u.Email, u.PasswordHash)
-	return err
+	query := `INSERT INTO users (full_name, email, password_hash) VALUES ($1, $2, $3) RETURNING id`
+	return r.db.QueryRowContext(ctx, query, u.FullName, u.Email, u.PasswordHash).Scan(&u.ID)
+	
 }
 
 func (r *pgUserRepository) FindById(ctx context.Context, id string) (*model.User, error) {
