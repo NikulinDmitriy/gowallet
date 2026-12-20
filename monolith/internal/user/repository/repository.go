@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/user/model"
 	"github.com/jmoiron/sqlx"
@@ -49,7 +50,7 @@ func (r *pgUserRepository) FindById(ctx context.Context, id string) (*model.User
 func (r *pgUserRepository) FindByEmail(ctx context.Context, email string) (*model.User, error) {
 	var user model.User
 	query := `SELECT * FROM users WHERE email=$1 AND deleted_at IS NULL`
-	err := r.db.GetContext(ctx, &user, query, email)
+	err := r.db.GetContext(ctx, &user, query, strings.ToLower(email))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("User not found")
@@ -67,5 +68,5 @@ func (r *pgUserRepository) Update(ctx context.Context, u *model.User) error {
 
 func (r *pgUserRepository) CreateTx(ctx context.Context, tx *sqlx.Tx, u *model.User) error {
 	query := `INSERT INTO users (full_name, email, password_hash) VALUES ($1, $2, $3) RETURNING id`
-	return r.db.QueryRowContext(ctx, query, u.FullName, u.Email, u.PasswordHash).Scan(&u.ID)
+	return tx.QueryRowContext(ctx, query, u.FullName, u.Email, u.PasswordHash).Scan(&u.ID)
 }

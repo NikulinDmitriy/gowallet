@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"time"
 	
@@ -114,7 +113,6 @@ func (s *userService) Login(ctx context.Context, req model.LoginRequest) (*model
 	// find by email
 	user, err := s.userRepo.FindByEmail(ctx, req.Email)
 	if err != nil {
-		fmt.Println(err)
 		return nil, customError.NewAppError(http.StatusUnauthorized, "INVALID_CREDENTIALS", "wrong email or password")
 	}
 	

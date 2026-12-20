@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	
+	customError "github.com/DmitriyNikulin/gowallet/monolith/internal/errors"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/wallet/service"
 	"github.com/gin-gonic/gin"
 )
@@ -17,9 +18,13 @@ func NewWalletHander(svc service.WalletService) *WalletHandler {
 
 func (h *WalletHandler) GetMyWallet(c *gin.Context) {
 	// user_id from jwt context
-	userID, _ := c.Get("user_id")
+	userID := c.GetString("user_id")
+	if userID == "" {
+		c.Error(customError.ErrUnauthorized)
+		return
+	}
 	
-	wallet, err := h.svc.GetWalletByUserID(c.Request.Context(), userID.(string))
+	wallet, err := h.svc.GetWalletByUserID(c.Request.Context(), userID)
 	if err != nil {
 		c.Error(err)
 		return

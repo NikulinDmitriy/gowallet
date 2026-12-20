@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/config"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/database"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/logger"
@@ -25,7 +27,8 @@ func main() {
 	// 2. connect to database with retry
 	db, err := database.ConnectionWithRetry(cfg.DBDSN)
 	if err != nil {
-		logger.Log.Error("Critical error: Could not connect to database after retries: %v", err)
+		logger.Log.Error("Critical error: Could not connect to database after retries.", "error", err)
+		os.Exit(1)
 	}
 	defer db.Close()
 	
