@@ -15,7 +15,7 @@ func ConnectionWithRetry(dsn string) (*sqlx.DB, error) {
 	backoff := 2 * time.Second
 	
 	for i := 1; i <= maxRetries; i++ {
-		logger.Log.Info("Connecting to database (Attempt %d/%d...)\n", i, maxRetries)
+		logger.Log.Info("Connecting to database", "attempt", i, "max_attempts", maxRetries)
 		db, err = sqlx.Open("pgx", dsn)
 		if err == nil {
 			// do ping for make sure connection is alive
@@ -33,7 +33,7 @@ func ConnectionWithRetry(dsn string) (*sqlx.DB, error) {
 			db.Close()
 		}
 		
-		logger.Log.Info("Database connection failed: %v. Retrying in %v...", err, backoff)
+		logger.Log.Info("Database connection failed", "error", err, "retry_after", backoff)
 		time.Sleep(backoff)
 		
 		// double backoff'

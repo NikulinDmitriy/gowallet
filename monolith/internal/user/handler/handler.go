@@ -81,10 +81,14 @@ func (h *UserHandler) Login(c *gin.Context) {
 }
 
 func (h *UserHandler) GetProfileMe(c *gin.Context) {
-	userId, _ := c.Get("user_id")
+	userId := c.GetString("user_id")
+	if userId == "" {
+		c.Error(customError.ErrUnauthorized)
+		return
+	}
 	
 	// get user 
-	user, err := h.svc.GetProfile(c.Request.Context(), userId.(string))
+	user, err := h.svc.GetProfile(c.Request.Context(), userId)
 	if err != nil {
 		c.Error(err)
 		return
