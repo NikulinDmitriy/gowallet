@@ -2,7 +2,7 @@ package repository
 
 import (
 	"context"
-	
+
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/ledger/model"
 	"github.com/jmoiron/sqlx"
 )
@@ -14,10 +14,10 @@ type LedgerRepository interface {
 }
 
 type PgLedgerRepository struct {
-	db sqlx.DB
+	db *sqlx.DB
 }
 
-func NewPgLedgerRepository(db sqlx.DB) LedgerRepository {
+func NewPgLedgerRepository(db *sqlx.DB) LedgerRepository {
 	return &PgLedgerRepository{db: db}
 }
 

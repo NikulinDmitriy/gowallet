@@ -19,7 +19,7 @@ type ledgerService struct {
 }
 
 func NewLedgerService(lRepo ledgerRepo.PgLedgerRepository, wRepo walletRepo.PgWalletRepository) LedgerService {
-	return &ledgerService{lRepo: ledgerRepo, wRepo: walletRepo}
+	return &ledgerService{lRepo: lRepo, wRepo: wRepo}
 }
 
 func (s *ledgerService) ReconcileWalletBalance(ctx context.Context, userID string) (bool, float64, float64, error) {

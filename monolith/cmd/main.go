@@ -2,11 +2,17 @@ package main
 
 import (
 	"os"
-	
+
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/config"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/database"
+	keyRepo "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/repository"
+	keyService "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/service"
+	ledgerRepo "github.com/DmitriyNikulin/gowallet/monolith/internal/ledger/repository"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/logger"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/middleware"
+	txHandler "github.com/DmitriyNikulin/gowallet/monolith/internal/transaction/handler"
+	txRepo "github.com/DmitriyNikulin/gowallet/monolith/internal/transaction/repository"
+	txService "github.com/DmitriyNikulin/gowallet/monolith/internal/transaction/service"
 	uHandler "github.com/DmitriyNikulin/gowallet/monolith/internal/user/handler"
 	uRepo "github.com/DmitriyNikulin/gowallet/monolith/internal/user/repository"
 	uService "github.com/DmitriyNikulin/gowallet/monolith/internal/user/service"
@@ -20,10 +26,10 @@ func main() {
 	// initialize the log
 	logger.InitLogger()
 	logger.Log.Info("Startup Monolith wallet application")
-	
+
 	// 1. load configuration
 	cfg := config.LoadConfig()
-	
+
 	// 2. connect to database with retry
 	db, err := database.ConnectionWithRetry(cfg.DBDSN)
 	if err != nil {
@@ -31,24 +37,28 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
-	
+
 	logger.Log.Info("Application succesfully initialized...")
-	
+
 	// 1. initiate layer
 	userRepo := uRepo.NewPgRepository(db)
-	wallerRepo := wRepo.NewPgWalletRepository(db)
-	
-	userService := uService.NewUserService(db, userRepo, wallerRepo)
-	walletService := wService.NewWalletService(wallerRepo)
-	
+	walletRepo := wRepo.NewPgWalletRepository(db)
+	ledger := ledgerRepo.NewPgLedgerRepository(db)
+
+	userService := uService.NewUserService(db, userRepo, walletRepo)
+	walletService := wService.NewWalletService(walletRepo)
+	keys := keyService.New(keyRepo.PgRepository{})
+	transfers := txService.NewTransactionService(db, &txRepo.PgTransactionRepository{}, userRepo, walletRepo, ledger, keys)
+
 	userHandler := uHandler.NewUserHandler(userService)
 	walletHandler := wHandler.NewWalletHander(walletService)
-	
+	transactionHandler := txHandler.NewTransactionHandler(transfers)
+
 	// 2. Setup gin router
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(middleware.ErrorHandler())
-	
+
 	v1 := r.Group("/api/v1")
 	{
 		// Public routes
@@ -57,16 +67,17 @@ func main() {
 		//v1.POST("/users", userHandler.Register)
 		//v1.GET("/users/:id", userHandler.GetProfile)
 		//v1.PUT("/users/:id", userHandler.UpdateProfile)
-		
+
 		// Protected routes (requires valid JWT token)
 		protected := v1.Group("")
 		protected.Use(middleware.AuthMiddleware())
 		{
 			protected.GET("/users/me", userHandler.GetProfileMe)
 			protected.GET("/wallets/me", walletHandler.GetMyWallet)
+			protected.POST("/transactions/transfer", transactionHandler.Transfer)
 		}
 	}
-	
+
 	// start server
 	logger.Log.Info("Server running on port 8080")
 	if err := r.Run(":8080"); err != nil {
