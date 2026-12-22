@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"os"
 
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/config"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/database"
+	"github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/cache"
 	keyRepo "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/repository"
 	keyService "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/service"
+	"github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/worker"
 	ledgerRepo "github.com/DmitriyNikulin/gowallet/monolith/internal/ledger/repository"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/logger"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/middleware"
@@ -47,7 +50,20 @@ func main() {
 
 	userService := uService.NewUserService(db, userRepo, walletRepo)
 	walletService := wService.NewWalletService(walletRepo)
-	keys := keyService.New(keyRepo.PgRepository{})
+	var responseCache keyService.Cache
+	if cfg.RedisURL != "" {
+		redisCache, err := cache.NewRedis(cfg.RedisURL)
+		if err != nil {
+			logger.Log.Warn("Invalid REDIS_URL; continuing without idempotency cache")
+		} else {
+			defer redisCache.Close()
+			responseCache = redisCache
+		}
+	}
+	keys := keyService.New(keyRepo.PgRepository{}, responseCache)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go worker.Cleanup(ctx, db)
 	transfers := txService.NewTransactionService(db, &txRepo.PgTransactionRepository{}, userRepo, walletRepo, ledger, keys)
 
 	userHandler := uHandler.NewUserHandler(userService)

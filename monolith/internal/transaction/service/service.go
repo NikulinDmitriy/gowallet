@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
-
+	
 	customError "github.com/DmitriyNikulin/gowallet/monolith/internal/errors"
 	keyModel "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/model"
 	idempotency "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/service"
@@ -52,7 +53,7 @@ func (s *transactionService) Transfer(ctx context.Context, senderUserID string, 
 	if req.Amount <= 0 || req.Amount > money.MaxAmount || req.ReceiverEmail == "" || strings.ContainsAny(req.ReceiverEmail, "\r\n") {
 		return nil, customError.ErrBadRequest
 	}
-
+	
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	scope := keyModel.Key{UserID: senderUserID, Operation: "transfer", Value: key}
@@ -60,43 +61,71 @@ func (s *transactionService) Transfer(ctx context.Context, senderUserID string, 
 	if err != nil {
 		return nil, transferError(ctx, err)
 	}
-	result.Transaction.CreatedAt = result.Transaction.CreatedAt.UTC()
-	slog.InfoContext(ctx, "transfer succeeded", "transaction_id", result.Transaction.ID, "replayed", result.Replayed)
+	slog.InfoContext(ctx, "transfer succeeded", "transaction_id", result.Response.TransactionID, "replayed", result.Replayed)
 	return result, nil
 }
 
 func (s *transactionService) transfer(ctx context.Context, key keyModel.Key, req model.TransferRequest) (*model.TransferResult, error) {
-	// Keep the encoding in sync with migration 000002. Only description can contain newlines.
 	hash := sha256.Sum256([]byte(strconv.FormatInt(int64(req.Amount), 10) + "\n" + req.ReceiverEmail + "\n" + req.Description))
+	cached, err := s.keys.GetCached(ctx, key, hash[:])
+	if err != nil {
+		return nil, err
+	}
+	if cached != nil {
+		return &model.TransferResult{Response: cached, Replayed: true}, nil
+	}
+	
 	tx, err := s.db.BeginTxx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-
+	
 	reservation, err := s.keys.ReserveTx(ctx, tx, key, hash[:])
 	if err != nil {
 		return nil, err
 	}
-	if reservation.TransactionID != nil {
-		original, err := s.txRepo.GetByIDTx(ctx, tx, *reservation.TransactionID)
+	response := reservation.Response
+	replayed := response != nil
+	if !replayed {
+		transaction, err := s.executeTransfer(ctx, tx, key.UserID, req)
 		if err != nil {
 			return nil, err
 		}
-		return &model.TransferResult{Transaction: original, Replayed: true}, nil
-	}
-
-	transaction, err := s.executeTransfer(ctx, tx, key.UserID, req)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.keys.CompleteTx(ctx, tx, reservation.ID, transaction.ID); err != nil {
-		return nil, err
+		response = &keyModel.Response{RequestHash: hash[:], TransactionID: transaction.ID}
+		if err := serializeTransfer(response, transaction); err != nil {
+			return nil, err
+		}
+		response.ExpiresAt, err = s.keys.CompleteTx(ctx, tx, reservation.ID, response)
+		if err != nil {
+			return nil, err
+		}
+	} else if response.Body == nil {
+		// Keys completed before migration 000003 only stored the transaction ID.
+		original, err := s.txRepo.GetByIDTx(ctx, tx, response.TransactionID)
+		if err != nil {
+			return nil, err
+		}
+		if err := serializeTransfer(response, original); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &model.TransferResult{Transaction: transaction}, nil
+	s.keys.CacheBestEffort(ctx, key, response)
+	return &model.TransferResult{Response: response, Replayed: replayed}, nil
+}
+
+func serializeTransfer(response *keyModel.Response, transaction *model.Transaction) error {
+	transaction.CreatedAt = transaction.CreatedAt.UTC()
+	body, err := json.Marshal(map[string]any{"success": true, "data": transaction})
+	if err != nil {
+		return err
+	}
+	response.StatusCode = http.StatusCreated
+	response.Body = body
+	return nil
 }
 
 func (s *transactionService) executeTransfer(ctx context.Context, tx *sqlx.Tx, senderUserID string, req model.TransferRequest) (*model.Transaction, error) {
@@ -121,11 +150,11 @@ func (s *transactionService) executeTransfer(ctx context.Context, tx *sqlx.Tx, s
 	if err != nil {
 		return nil, err
 	}
-
+	
 	if senderWallet.ID == receiverWallet.ID {
 		return nil, customError.NewAppError(http.StatusBadRequest, "INVALID_TRANSFER", "Cannot transfer to self")
 	}
-
+	
 	if senderWallet.Status != "active" || receiverWallet.Status != "active" || senderWallet.Currency != receiverWallet.Currency {
 		return nil, customError.NewAppError(http.StatusBadRequest, "INVALID_TRANSFER", "Wallet status or currency does not permit this transfer")
 	}
@@ -135,7 +164,7 @@ func (s *transactionService) executeTransfer(ctx context.Context, tx *sqlx.Tx, s
 	if receiverWallet.Balance+req.Amount > money.MaxAmount {
 		return nil, customError.NewAppError(http.StatusBadRequest, "BALANCE_LIMIT", "Receiver balance would exceed the limit")
 	}
-
+	
 	senderWallet.Balance -= req.Amount
 	receiverWallet.Balance += req.Amount
 	// Acquire write locks in a stable order even for simultaneous A→B and B→A.
@@ -149,7 +178,7 @@ func (s *transactionService) executeTransfer(ctx context.Context, tx *sqlx.Tx, s
 	if err := s.wRepo.UpdateBalanceTx(ctx, tx, second.ID, second.Balance, second.Version); err != nil {
 		return nil, err
 	}
-
+	
 	transaction := &model.Transaction{
 		SenderWalletID:   &senderWallet.ID,
 		ReceiverWalletID: receiverWallet.ID,
@@ -157,11 +186,11 @@ func (s *transactionService) executeTransfer(ctx context.Context, tx *sqlx.Tx, s
 		Description:      req.Description,
 		Status:           "success",
 	}
-
+	
 	if err := s.txRepo.CreateTx(ctx, tx, transaction); err != nil {
 		return nil, err
 	}
-
+	
 	debitEntry := &ledgerModel.LedgerEntry{
 		WalletID:      senderWallet.ID,
 		TransactionID: transaction.ID,
@@ -171,7 +200,7 @@ func (s *transactionService) executeTransfer(ctx context.Context, tx *sqlx.Tx, s
 	if err := s.lRepo.CreateTx(ctx, tx, debitEntry); err != nil {
 		return nil, err
 	}
-
+	
 	creditEntry := &ledgerModel.LedgerEntry{
 		WalletID:      receiverWallet.ID,
 		TransactionID: transaction.ID,

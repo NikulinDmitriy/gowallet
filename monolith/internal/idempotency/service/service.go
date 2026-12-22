@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
+	"time"
 
 	appError "github.com/DmitriyNikulin/gowallet/monolith/internal/errors"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/model"
@@ -12,38 +14,76 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
+type Cache interface {
+	Get(context.Context, model.Key) (*model.Response, error)
+	Set(context.Context, model.Key, *model.Response) error
+}
+
 type Service struct {
-	repo repository.Repository
+	repo  repository.Repository
+	cache Cache
 }
 
-func New(repo repository.Repository) *Service {
-	return &Service{repo: repo}
+func New(repo repository.Repository, cache Cache) *Service {
+	return &Service{repo: repo, cache: cache}
 }
 
-// ReserveTx returns a new reservation or the committed transaction to replay.
-// The insert waits for a concurrent owner. At READ COMMITTED a separate SELECT
-// then sees that owner's commit; if it rolled back, our insert succeeds instead.
-func (s *Service) ReserveTx(ctx context.Context, tx *sqlx.Tx, key model.Key, hash []byte) (*model.Reservation, error) {
-	id, err := s.repo.ReserveTx(ctx, tx, key, hash)
-	if err == nil {
-		return &model.Reservation{ID: id, RequestHash: hash}, nil
+const cacheTimeout = 100 * time.Millisecond
+
+func (s *Service) GetCached(ctx context.Context, key model.Key, hash []byte) (*model.Response, error) {
+	if s.cache == nil {
+		return nil, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	existing, err := s.repo.GetTx(ctx, tx, key)
+	ctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	response, err := s.cache.Get(ctx, key)
 	if err != nil {
-		return nil, err
+		slog.WarnContext(ctx, "idempotency cache read failed", "error", err)
+		return nil, nil
 	}
-	if !bytes.Equal(existing.RequestHash, hash) {
+	if response != nil && !bytes.Equal(response.RequestHash, hash) {
 		return nil, appError.ErrKeyReused
 	}
-	if existing.TransactionID == nil {
-		return nil, appError.ErrTransferBusy
-	}
-	return existing, nil
+	return response, nil
 }
 
-func (s *Service) CompleteTx(ctx context.Context, tx *sqlx.Tx, id, transactionID string) error {
-	return s.repo.CompleteTx(ctx, tx, id, transactionID)
+func (s *Service) CacheBestEffort(ctx context.Context, key model.Key, response *model.Response) {
+	if s.cache == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	if err := s.cache.Set(ctx, key, response); err != nil {
+		slog.WarnContext(ctx, "idempotency cache write failed", "error", err)
+	}
+}
+
+// At READ COMMITTED a separate SELECT sees the concurrent owner's commit.
+// Retry once if the key expired between reservation and lookup.
+func (s *Service) ReserveTx(ctx context.Context, tx *sqlx.Tx, key model.Key, hash []byte) (*model.Reservation, error) {
+	for range 2 {
+		id, err := s.repo.ReserveTx(ctx, tx, key, hash)
+		if err == nil {
+			return &model.Reservation{ID: id}, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		response, err := s.repo.GetTx(ctx, tx, key)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(response.RequestHash, hash) {
+			return nil, appError.ErrKeyReused
+		}
+		return &model.Reservation{Response: response}, nil
+	}
+	return nil, appError.ErrTransferBusy
+}
+
+func (s *Service) CompleteTx(ctx context.Context, tx *sqlx.Tx, id string, response *model.Response) (time.Time, error) {
+	return s.repo.CompleteTx(ctx, tx, id, response)
 }
