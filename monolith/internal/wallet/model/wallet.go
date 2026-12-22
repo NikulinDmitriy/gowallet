@@ -1,6 +1,18 @@
 package model
 
-import "time"
+import (
+	"time"
+
+	"github.com/DmitriyNikulin/gowallet/monolith/internal/money"
+)
+
+type TransferWallet struct {
+	ID       string
+	Balance  money.Amount
+	Currency string
+	Status   string
+	Version  int
+}
 
 type Wallet struct {
 	ID        string     `json:"id"`
