@@ -21,6 +21,7 @@ CREATE TABLE idempotency_keys (
     )
 );
 
+
 -- Match the transfer fingerprint: cents, normalized email, then verbatim description.
 -- Senderless credits belong to the recipient and cannot be replayed as transfers.
 INSERT INTO idempotency_keys

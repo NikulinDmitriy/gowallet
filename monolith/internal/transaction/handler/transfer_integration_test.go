@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/auth"
+	"github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/cache"
 	keyRepo "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/repository"
 	keys "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/service"
 	ledger "github.com/DmitriyNikulin/gowallet/monolith/internal/ledger/repository"
@@ -23,6 +24,7 @@ import (
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/transaction/service"
 	users "github.com/DmitriyNikulin/gowallet/monolith/internal/user/repository"
 	wallets "github.com/DmitriyNikulin/gowallet/monolith/internal/wallet/repository"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -70,9 +72,15 @@ func testDB(t *testing.T) *sqlx.DB {
 	return db
 }
 
-func transferRouter(db *sqlx.DB) http.Handler {
+func migrateKeys(t *testing.T, db *sqlx.DB) {
+	t.Helper()
+	migrate(t, db, "000002_create-idempotency-keys.up.sql")
+	migrate(t, db, "000003_add-idempotency-responses.up.sql")
+}
+
+func transferRouter(db *sqlx.DB, responseCache keys.Cache) http.Handler {
 	svc := service.NewTransactionService(db, &repository.PgTransactionRepository{}, users.NewPgRepository(db),
-		wallets.NewPgWalletRepository(db), ledger.NewPgLedgerRepository(db), keys.New(keyRepo.PgRepository{}))
+		wallets.NewPgWalletRepository(db), ledger.NewPgLedgerRepository(db), keys.New(keyRepo.PgRepository{}, responseCache))
 	logger.InitLogger()
 	router := gin.New()
 	router.Use(middleware.ErrorHandler(), middleware.AuthMiddleware())
@@ -109,7 +117,9 @@ func checkState(t *testing.T, db *sqlx.DB, count int) {
 	err := db.Get(&ok, `SELECT
 		(SELECT count(*) FROM transactions) = $1
 		AND (SELECT count(*) FROM idempotency_keys) = $1
-		AND (SELECT count(*) FROM idempotency_keys WHERE status = 'completed') = $1
+		AND (SELECT count(*) FROM idempotency_keys WHERE status = 'completed'
+			AND response_status = 201 AND response_body IS NOT NULL
+			AND expires_at - completed_at = interval '24 hours') = $1
 		AND (SELECT count(*) FROM ledger_entries) = 2 * $1
 		AND (SELECT count(*) FROM ledger_entries WHERE entry_type = 'debit' AND amount = 10.10) = $1
 		AND (SELECT count(*) FROM ledger_entries WHERE entry_type = 'credit' AND amount = 10.10) = $1
@@ -122,8 +132,8 @@ func checkState(t *testing.T, db *sqlx.DB, count int) {
 
 func TestConcurrentTransfers(t *testing.T) {
 	db := testDB(t)
-	migrate(t, db, "000002_create-idempotency-keys.up.sql")
-	router := transferRouter(db)
+	migrateKeys(t, db)
+	router := transferRouter(db, nil)
 	alice := token(t, db, "alice@example.com")
 	key := uuid.NewString()
 	const n = 100
@@ -168,7 +178,7 @@ func TestConcurrentTransfers(t *testing.T) {
 	checkState(t, db, 1)
 
 	// A new service instance must replay without executing the business logic again.
-	router = transferRouter(db)
+	router = transferRouter(db, nil)
 	retry := post(t.Context(), router, alice, strings.ToUpper(key), `{"amount":10.1,"receiver_email":"bob@example.com","description":"Lunch"}`)
 	if retry.Code != 201 || retry.Header().Get("Idempotency-Replayed") != "true" || retry.Body.String() != original {
 		t.Fatalf("retry failed: %s", retry.Body)
@@ -197,8 +207,9 @@ func TestConcurrentTransfers(t *testing.T) {
 
 func TestTransferRollback(t *testing.T) {
 	db := testDB(t)
-	migrate(t, db, "000002_create-idempotency-keys.up.sql")
-	router := transferRouter(db)
+	migrateKeys(t, db)
+	server := miniredis.RunT(t)
+	router := transferRouter(db, redisCache(t, "redis://"+server.Addr()))
 	alice := token(t, db, "alice@example.com")
 	key := uuid.NewString()
 	rec := post(t.Context(), router, alice, key, strings.ReplaceAll(payload, "10.10", "110.10"))
@@ -212,6 +223,15 @@ func TestTransferRollback(t *testing.T) {
 	}
 	checkState(t, db, 0)
 	db.MustExec(`ALTER TABLE ledger_entries DROP CONSTRAINT fail_credit`)
+	db.MustExec(`ALTER TABLE idempotency_keys ADD CONSTRAINT fail_response CHECK (response_body IS NULL)`)
+	if rec := post(t.Context(), router, alice, key, payload); rec.Code != 500 {
+		t.Fatalf("expected response storage failure: %d %s", rec.Code, rec.Body)
+	}
+	checkState(t, db, 0)
+	if len(server.Keys()) != 0 {
+		t.Fatal("rolled back transfer was cached")
+	}
+	db.MustExec(`ALTER TABLE idempotency_keys DROP CONSTRAINT fail_response`)
 	if rec := post(t.Context(), router, alice, key, payload); rec.Code != 201 {
 		t.Fatalf("retry failed: %d %s", rec.Code, rec.Body)
 	}
@@ -220,8 +240,8 @@ func TestTransferRollback(t *testing.T) {
 
 func TestReservationTimeout(t *testing.T) {
 	db := testDB(t)
-	migrate(t, db, "000002_create-idempotency-keys.up.sql")
-	router := transferRouter(db)
+	migrateKeys(t, db)
+	router := transferRouter(db, nil)
 	alice := token(t, db, "alice@example.com")
 	key := uuid.NewString()
 	tx := db.MustBegin()
@@ -254,14 +274,139 @@ func TestLegacyTransferReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	migrate(t, db, "000002_create-idempotency-keys.up.sql")
-	rec := post(t.Context(), transferRouter(db), token(t, db, "alice@example.com"), key, payload)
+	migrateKeys(t, db)
+	rec := post(t.Context(), transferRouter(db, nil), token(t, db, "alice@example.com"), key, payload)
 	if rec.Code != 201 || rec.Header().Get("Idempotency-Replayed") != "true" || !strings.Contains(rec.Body.String(), id) {
 		t.Fatalf("legacy replay failed: %d %s", rec.Code, rec.Body)
 	}
+	migrate(t, db, "000003_add-idempotency-responses.down.sql")
 	migrate(t, db, "000002_create-idempotency-keys.down.sql")
 	var restored string
 	if err := db.Get(&restored, "SELECT idempotency_key FROM transactions WHERE id = $1", id); err != nil || key != restored {
 		t.Fatalf("legacy key not restored: %q, %v", restored, err)
+	}
+}
+
+func redisCache(t *testing.T, url string) *cache.Redis {
+	t.Helper()
+	c, err := cache.NewRedis(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func TestCachedTransfer(t *testing.T) {
+	db := testDB(t)
+	migrateKeys(t, db)
+	url := os.Getenv("TEST_REDIS_URL")
+	if url == "" {
+		url = "redis://" + miniredis.RunT(t).Addr()
+	}
+	router := transferRouter(db, redisCache(t, url))
+	alice := token(t, db, "alice@example.com")
+	key := uuid.NewString()
+	original := post(t.Context(), router, alice, key, payload)
+	if original.Code != 201 {
+		t.Fatalf("transfer failed: %d %s", original.Code, original.Body)
+	}
+	var body []byte
+	if err := db.Get(&body, "SELECT response_body FROM idempotency_keys"); err != nil || string(body) != original.Body.String() {
+		t.Fatalf("stored response differs: %s (%v)", body, err)
+	}
+
+	// Both a replay and a payload mismatch must work without database access.
+	lock := db.MustBegin()
+	defer lock.Rollback()
+	lock.MustExec("LOCK TABLE idempotency_keys IN ACCESS EXCLUSIVE MODE")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	replay := post(ctx, router, alice, key, payload)
+	if replay.Code != 201 || replay.Header().Get("Idempotency-Replayed") != "true" || replay.Body.String() != original.Body.String() {
+		t.Fatalf("cache replay failed: %d %s", replay.Code, replay.Body)
+	}
+	changed := strings.ReplaceAll(payload, "Lunch", "Dinner")
+	if conflict := post(ctx, router, alice, key, changed); conflict.Code != 409 || !strings.Contains(conflict.Body.String(), "IDEMPOTENCY_KEY_REUSED") {
+		t.Fatalf("expected cached payload conflict: %d %s", conflict.Code, conflict.Body)
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	checkState(t, db, 1)
+}
+
+func TestCacheFailureAndRefill(t *testing.T) {
+	db := testDB(t)
+	migrateKeys(t, db)
+	server := miniredis.RunT(t)
+	router := transferRouter(db, redisCache(t, "redis://"+server.Addr()))
+	alice := token(t, db, "alice@example.com")
+	key := uuid.NewString()
+	server.SetError("ERR unavailable")
+	original := post(t.Context(), router, alice, key, payload)
+	if original.Code != 201 {
+		t.Fatalf("transfer with Redis down: %d %s", original.Code, original.Body)
+	}
+	db.MustExec(`UPDATE transactions SET description = 'changed after commit'`)
+	retry := func() {
+		t.Helper()
+		rec := post(t.Context(), router, alice, key, payload)
+		if rec.Code != 201 || rec.Header().Get("Idempotency-Replayed") != "true" || rec.Body.String() != original.Body.String() {
+			t.Fatalf("expected exact replay: %d %s", rec.Code, rec.Body)
+		}
+	}
+	retry()
+	server.SetError("")
+	retry()
+	if len(server.Keys()) != 1 || server.TTL(server.Keys()[0]) != time.Hour {
+		t.Fatal("expected a one-hour cache entry after recovery")
+	}
+	server.FastForward(time.Hour)
+	db.MustExec(`UPDATE idempotency_keys SET completed_at = now() - interval '23 hours 50 minutes',
+		expires_at = now() + interval '10 minutes'`)
+	retry()
+	if len(server.Keys()) != 1 {
+		t.Fatal("missing cache entry after expiry")
+	}
+	if ttl := server.TTL(server.Keys()[0]); ttl < 9*time.Minute || ttl > 10*time.Minute {
+		t.Fatalf("cache TTL should be capped by remaining retention, got %v", ttl)
+	}
+	checkState(t, db, 1)
+}
+
+func TestExpiredTransferKey(t *testing.T) {
+	db := testDB(t)
+	migrateKeys(t, db)
+	router := transferRouter(db, nil)
+	alice := token(t, db, "alice@example.com")
+	key := uuid.NewString()
+	expire := func() {
+		db.MustExec(`UPDATE idempotency_keys SET completed_at = now() - interval '25 hours',
+			expires_at = now() - interval '1 hour'`)
+	}
+	if rec := post(t.Context(), router, alice, key, payload); rec.Code != 201 {
+		t.Fatal(rec.Body)
+	}
+	expire()
+	changed := strings.ReplaceAll(payload, "Lunch", "Dinner")
+	for _, replayed := range []string{"false", "true"} {
+		rec := post(t.Context(), router, alice, key, changed)
+		if rec.Code != 201 || rec.Header().Get("Idempotency-Replayed") != replayed || !strings.Contains(rec.Body.String(), "Dinner") {
+			t.Fatalf("unexpected result on key reuse: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if n, err := keyRepo.DeleteExpired(t.Context(), db, 1000); n != 0 || err != nil {
+		t.Fatalf("removed active key: %d (%v)", n, err)
+	}
+	expire()
+	if n, err := keyRepo.DeleteExpired(t.Context(), db, 1000); n != 1 || err != nil {
+		t.Fatalf("expected one expired key: %d (%v)", n, err)
+	}
+	var ok bool
+	if err := db.Get(&ok, `SELECT (SELECT count(*) FROM transactions) = 2
+		AND (SELECT count(*) FROM ledger_entries) = 4
+		AND (SELECT count(*) FROM idempotency_keys) = 0`); err != nil || !ok {
+		t.Fatalf("cleanup must preserve financial history: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package model
 import (
 	"time"
 
+	keyModel "github.com/DmitriyNikulin/gowallet/monolith/internal/idempotency/model"
 	"github.com/DmitriyNikulin/gowallet/monolith/internal/money"
 )
 
@@ -23,6 +24,6 @@ type TransferRequest struct {
 }
 
 type TransferResult struct {
-	Transaction *Transaction
-	Replayed    bool
+	Response *keyModel.Response
+	Replayed bool
 }

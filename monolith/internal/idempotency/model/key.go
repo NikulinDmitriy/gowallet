@@ -9,7 +9,6 @@ type Key struct {
 }
 
 type Reservation struct {
-	ID            string
-	RequestHash   []byte  `db:"request_hash"`
-	TransactionID *string `db:"transaction_id"`
+	ID       string
+	Response *Response
 }

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"net/http"
 	"strconv"
 
 	customError "github.com/DmitriyNikulin/gowallet/monolith/internal/errors"
@@ -50,5 +49,5 @@ func (h *TransactionHandler) Transfer(c *gin.Context) {
 		return
 	}
 	c.Header("Idempotency-Replayed", strconv.FormatBool(result.Replayed))
-	c.JSON(http.StatusCreated, gin.H{"success": true, "data": result.Transaction})
+	c.Data(result.Response.StatusCode, "application/json; charset=utf-8", result.Response.Body)
 }
